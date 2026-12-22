@@ -53,6 +53,25 @@ const expected = {
 };
 
 describe("OpenAI Responses API usage", () => {
+  it("reads the cost a provider reports (OpenRouter), whole and streamed", () => {
+    const usage = { ...USAGE, cost: 0.0123 };
+    for (const body of [
+      response("completed", usage),
+      stream("response.completed", usage),
+      stream("response.incomplete", usage),
+    ]) {
+      expect(extractTokenUsageFromResponse(body)).toEqual({
+        ...expected,
+        reportedCost: 0.0123,
+      });
+    }
+    expect(
+      extractTokenUsageFromResponse(
+        response("completed", { ...usage, cost: null }),
+      ),
+    ).toEqual(expected);
+  });
+
   it("reads a whole response", () => {
     expect(extractTokenUsageFromResponse(response("completed"))).toEqual(
       expected,

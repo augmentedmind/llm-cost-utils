@@ -12,6 +12,7 @@ export declare class TokenUsageExtractionError extends Error {
  */
 export interface TokenUsageWithModel extends TokenUsage {
     model?: string;
+    reportedCost?: number;
 }
 /**
  * Extract token usage from a response body object

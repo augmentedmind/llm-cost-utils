@@ -65,6 +65,9 @@ function extractResponsesApiUsage(body) {
         totalInputTokens,
         promptCacheWriteTokens,
         ...(longWrites > 0 ? { promptCacheWrite12hTokens: longWrites } : {}),
+        // https://openrouter.ai/docs/cookbook/administration/usage-accounting:
+        // "cost: The total amount charged to your account", in the end event too.
+        ...(Number.isFinite(usage.cost) ? { reportedCost: usage.cost } : {}),
         model: body.model || undefined,
     };
 }

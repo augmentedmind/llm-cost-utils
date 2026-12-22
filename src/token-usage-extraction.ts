@@ -20,6 +20,9 @@ export class TokenUsageExtractionError extends Error {
  */
 export interface TokenUsageWithModel extends TokenUsage {
   model?: string;
+  // What the provider says the request cost, in US dollars, when it says so
+  // (OpenRouter's `usage.cost`). Absent when it does not.
+  reportedCost?: number;
 }
 
 /**
@@ -83,6 +86,9 @@ function extractResponsesApiUsage(body: any): TokenUsageWithModel {
     totalInputTokens,
     promptCacheWriteTokens,
     ...(longWrites > 0 ? { promptCacheWrite12hTokens: longWrites } : {}),
+    // https://openrouter.ai/docs/cookbook/administration/usage-accounting:
+    // "cost: The total amount charged to your account", in the end event too.
+    ...(Number.isFinite(usage.cost) ? { reportedCost: usage.cost } : {}),
     model: body.model || undefined,
   };
 }
