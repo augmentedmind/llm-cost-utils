@@ -21,6 +21,12 @@ export interface ModelPricingRaw {
     output_cost_per_token_above_100k_tokens?: number;
     cache_read_input_token_cost_above_100k_tokens?: number;
     cache_creation_input_token_cost_above_100k_tokens?: number;
+    input_cost_per_token_above_272k_tokens?: number;
+    output_cost_per_token_above_272k_tokens?: number;
+    cache_read_input_token_cost_above_272k_tokens?: number;
+    cache_creation_input_token_cost_above_272k_tokens?: number;
+    cache_creation_input_token_cost_above_12hr?: number;
+    cache_creation_input_token_cost_above_12hr_above_272k_tokens?: number;
     litellm_provider?: string;
     mode?: string;
     supports_function_calling?: boolean;
@@ -50,6 +56,12 @@ export interface ModelPricing {
     output_cost_per_token_above_100k_tokens?: number;
     cache_read_input_token_cost_above_100k_tokens?: number;
     cache_creation_input_token_cost_above_100k_tokens?: number;
+    input_cost_per_token_above_272k_tokens?: number;
+    output_cost_per_token_above_272k_tokens?: number;
+    cache_read_input_token_cost_above_272k_tokens?: number;
+    cache_creation_input_token_cost_above_272k_tokens?: number;
+    cache_creation_input_token_cost_above_12hr?: number;
+    cache_creation_input_token_cost_above_12hr_above_272k_tokens?: number;
 }
 /**
  * Interface for token usage information with standardized field names
@@ -62,6 +74,7 @@ export interface TokenUsage {
     totalOutputTokens: number;
     totalInputTokens: number;
     promptCacheWriteTokens: number;
+    promptCacheWrite12hTokens?: number;
 }
 /**
  * Interface for cost breakdown
@@ -100,6 +113,11 @@ export interface RequestCostAnalysis {
     cacheStats: CacheStatistics;
 }
 /**
+ * The models of one provider that have a price here, under the names that
+ * provider itself uses (e.g. "openai").
+ */
+export declare function listPricedModels(provider: string): string[];
+/**
  * Get the model pricing information for a specific model
  * @throws Error if model pricing is not found
  */
@@ -111,6 +129,7 @@ export declare function getModelPricing(model: string): ModelPricing;
  * @param totalOutputTokens Total output tokens generated
  * @param promptCacheHitTokens Number of tokens served from cache (default: 0)
  * @param promptCacheWriteTokens Number of tokens written to cache (default: 0)
+ * @param promptCacheWrite12hTokens How many of those writes live for 12 hours (default: 0)
  * @returns Comprehensive cost analysis including actual cost, uncached cost, savings, and cache stats
  */
-export declare function calculateRequestCost(model: string, promptCacheMissTokens: number, totalOutputTokens: number, promptCacheHitTokens?: number, promptCacheWriteTokens?: number): RequestCostAnalysis;
+export declare function calculateRequestCost(model: string, promptCacheMissTokens: number, totalOutputTokens: number, promptCacheHitTokens?: number, promptCacheWriteTokens?: number, promptCacheWrite12hTokens?: number): RequestCostAnalysis;

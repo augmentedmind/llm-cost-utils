@@ -37,6 +37,15 @@ export interface ModelPricingRaw {
   cache_read_input_token_cost_above_100k_tokens?: number;
   cache_creation_input_token_cost_above_100k_tokens?: number;
 
+  // Whole-request 272k tier (OpenAI's "long context" rates), and OpenAI's
+  // dearer cache writes that live for 12 hours instead of 30 minutes.
+  input_cost_per_token_above_272k_tokens?: number;
+  output_cost_per_token_above_272k_tokens?: number;
+  cache_read_input_token_cost_above_272k_tokens?: number;
+  cache_creation_input_token_cost_above_272k_tokens?: number;
+  cache_creation_input_token_cost_above_12hr?: number;
+  cache_creation_input_token_cost_above_12hr_above_272k_tokens?: number;
+
   litellm_provider?: string;
   mode?: string;
   supports_function_calling?: boolean;
@@ -73,6 +82,15 @@ export interface ModelPricing {
   output_cost_per_token_above_100k_tokens?: number;
   cache_read_input_token_cost_above_100k_tokens?: number;
   cache_creation_input_token_cost_above_100k_tokens?: number;
+
+  // Whole-request 272k tier (OpenAI's "long context" rates), and OpenAI's
+  // dearer cache writes that live for 12 hours instead of 30 minutes.
+  input_cost_per_token_above_272k_tokens?: number;
+  output_cost_per_token_above_272k_tokens?: number;
+  cache_read_input_token_cost_above_272k_tokens?: number;
+  cache_creation_input_token_cost_above_272k_tokens?: number;
+  cache_creation_input_token_cost_above_12hr?: number;
+  cache_creation_input_token_cost_above_12hr_above_272k_tokens?: number;
 }
 
 // Cast the imported data to the correct type
@@ -97,6 +115,9 @@ export interface TokenUsage {
   totalInputTokens: number;
   // Tokens written to cache for future use
   promptCacheWriteTokens: number;
+  // How many of promptCacheWriteTokens are kept for 12 hours (OpenAI), which
+  // costs more than the default. Absent when none are.
+  promptCacheWrite12hTokens?: number;
 }
 
 /**
@@ -218,6 +239,52 @@ function applyWholeRequest100kTier(
 }
 
 /**
+ * OpenAI's long-context rates: "Above 272,000 input tokens, Long rates apply to
+ * all input and output tokens in that request", cached input counted
+ * (https://developers.openai.com/api/docs/pricing, 22 Dec 2026).
+ */
+function applyWholeRequest272kTier(
+  pricing: ModelPricing,
+  promptTokens: number,
+): ModelPricing {
+  if (
+    pricing.input_cost_per_token_above_272k_tokens === undefined ||
+    promptTokens <= 272000
+  ) {
+    return pricing;
+  }
+  return {
+    input_cost_per_token: pricing.input_cost_per_token_above_272k_tokens,
+    output_cost_per_token:
+      pricing.output_cost_per_token_above_272k_tokens ??
+      pricing.output_cost_per_token,
+    cache_read_input_token_cost:
+      pricing.cache_read_input_token_cost_above_272k_tokens ??
+      pricing.cache_read_input_token_cost,
+    cache_creation_input_token_cost:
+      pricing.cache_creation_input_token_cost_above_272k_tokens ??
+      pricing.cache_creation_input_token_cost,
+    cache_creation_input_token_cost_above_12hr:
+      pricing.cache_creation_input_token_cost_above_12hr_above_272k_tokens ??
+      pricing.cache_creation_input_token_cost_above_12hr,
+  };
+}
+
+/**
+ * The models of one provider that have a price here, under the names that
+ * provider itself uses (e.g. "openai").
+ */
+export function listPricedModels(provider: string): string[] {
+  return Object.keys(modelPricesData)
+    .filter(
+      (model) =>
+        !model.includes("/") &&
+        modelPricesData[model].litellm_provider === provider,
+    )
+    .sort();
+}
+
+/**
  * Map a model name to its default provider if no provider is specified
  */
 function mapToDefaultProvider(model: string): string {
@@ -315,6 +382,18 @@ export function getModelPricing(model: string): ModelPricing {
       rawPricing.cache_read_input_token_cost_above_100k_tokens,
     cache_creation_input_token_cost_above_100k_tokens:
       rawPricing.cache_creation_input_token_cost_above_100k_tokens,
+    input_cost_per_token_above_272k_tokens:
+      rawPricing.input_cost_per_token_above_272k_tokens,
+    output_cost_per_token_above_272k_tokens:
+      rawPricing.output_cost_per_token_above_272k_tokens,
+    cache_read_input_token_cost_above_272k_tokens:
+      rawPricing.cache_read_input_token_cost_above_272k_tokens,
+    cache_creation_input_token_cost_above_272k_tokens:
+      rawPricing.cache_creation_input_token_cost_above_272k_tokens,
+    cache_creation_input_token_cost_above_12hr:
+      rawPricing.cache_creation_input_token_cost_above_12hr,
+    cache_creation_input_token_cost_above_12hr_above_272k_tokens:
+      rawPricing.cache_creation_input_token_cost_above_12hr_above_272k_tokens,
   };
 }
 
@@ -325,6 +404,7 @@ export function getModelPricing(model: string): ModelPricing {
  * @param totalOutputTokens Total output tokens generated
  * @param promptCacheHitTokens Number of tokens served from cache (default: 0)
  * @param promptCacheWriteTokens Number of tokens written to cache (default: 0)
+ * @param promptCacheWrite12hTokens How many of those writes live for 12 hours (default: 0)
  * @returns Comprehensive cost analysis including actual cost, uncached cost, savings, and cache stats
  */
 export function calculateRequestCost(
@@ -333,11 +413,14 @@ export function calculateRequestCost(
   totalOutputTokens: number,
   promptCacheHitTokens: number = 0,
   promptCacheWriteTokens: number = 0,
+  promptCacheWrite12hTokens: number = 0,
 ): RequestCostAnalysis {
-  // Get model pricing
-  const pricing = applyWholeRequest100kTier(
-    getModelPricing(model),
-    promptCacheMissTokens + promptCacheHitTokens + promptCacheWriteTokens,
+  // Get model pricing, at the rates for a prompt of this length
+  const promptTokens =
+    promptCacheMissTokens + promptCacheHitTokens + promptCacheWriteTokens;
+  const pricing = applyWholeRequest272kTier(
+    applyWholeRequest100kTier(getModelPricing(model), promptTokens),
+    promptTokens,
   );
 
   // Calculate total input tokens for tier determination
@@ -362,7 +445,14 @@ export function calculateRequestCost(
   const cacheReadRate = pricing.cache_read_input_token_cost || 0;
   const cacheReadCost = promptCacheHitTokens * cacheReadRate;
   const cacheWriteRate = pricing.cache_creation_input_token_cost || 0;
-  const cacheWriteCost = promptCacheWriteTokens * cacheWriteRate;
+  const longWriteTokens = Math.min(
+    promptCacheWrite12hTokens,
+    promptCacheWriteTokens,
+  );
+  const cacheWriteCost =
+    (promptCacheWriteTokens - longWriteTokens) * cacheWriteRate +
+    longWriteTokens *
+      (pricing.cache_creation_input_token_cost_above_12hr ?? cacheWriteRate);
   const actualTotalCost =
     actualInputCost + actualOutputCost + cacheReadCost + cacheWriteCost;
 

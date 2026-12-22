@@ -12,6 +12,76 @@ export class TokenUsageExtractionError extends Error {
     }
 }
 /**
+ * The events that end an OpenAI Responses API stream. Each carries the whole
+ * response under `response`, with its `usage` (null when a response failed
+ * before anything was used).
+ */
+const RESPONSES_END_EVENTS = new Set([
+    "response.completed",
+    "response.incomplete",
+    "response.failed",
+]);
+/**
+ * True for a body of OpenAI's Responses API (`POST /v1/responses`), streamed
+ * end event or whole response.
+ */
+function isResponsesApiBody(body) {
+    return (body?.object === "response" ||
+        body?.usage?.input_tokens_details !== undefined);
+}
+/**
+ * Usage as the Responses API reports it: `input_tokens` is everything sent,
+ * cache reads and cache writes included, and `output_tokens` is everything
+ * generated, reasoning included.
+ * https://developers.openai.com/api/docs/guides/prompt-caching (22 Dec 2026):
+ * ordinary input = input_tokens - cached_tokens - cache_write_tokens.
+ */
+function extractResponsesApiUsage(body) {
+    const usage = body.usage || {};
+    const inputDetails = usage.input_tokens_details || {};
+    const totalInputTokens = usage.input_tokens || 0;
+    const promptCacheHitTokens = inputDetails.cached_tokens || 0;
+    const promptCacheWriteTokens = inputDetails.cache_write_tokens || 0;
+    const longWrites = inputDetails.cache_write_tokens_details?.ttl_12h_tokens || 0;
+    const totalOutputTokens = usage.output_tokens || 0;
+    const reasoningTokens = Math.min(usage.output_tokens_details?.reasoning_tokens || 0, totalOutputTokens);
+    if (totalInputTokens === 0 && totalOutputTokens === 0) {
+        throw new TokenUsageExtractionError(`Token usage extraction failed: no token usage information in response${body.status ? ` (status ${body.status})` : ""}`);
+    }
+    return {
+        promptCacheMissTokens: Math.max(0, totalInputTokens - promptCacheHitTokens - promptCacheWriteTokens),
+        promptCacheHitTokens,
+        reasoningTokens,
+        completionTokens: totalOutputTokens - reasoningTokens,
+        totalOutputTokens,
+        totalInputTokens,
+        promptCacheWriteTokens,
+        ...(longWrites > 0 ? { promptCacheWrite12hTokens: longWrites } : {}),
+        model: body.model || undefined,
+    };
+}
+/**
+ * The response that ends a Responses API stream, or undefined when the text is
+ * not such a stream or was cut off before its end.
+ */
+function findResponsesStreamEnd(responseText) {
+    let end;
+    for (const line of responseText.split(/\r?\n/)) {
+        if (!line.startsWith("data:") || !line.includes('"response.'))
+            continue;
+        try {
+            const data = JSON.parse(line.slice("data:".length));
+            if (RESPONSES_END_EVENTS.has(data?.type) && data.response) {
+                end = data.response;
+            }
+        }
+        catch {
+            // A line cut off mid-way is not the end event.
+        }
+    }
+    return end;
+}
+/**
  * Extract token usage from a response body object
  * This is the core function that handles all the different formats of token usage data
  */
@@ -19,6 +89,9 @@ export function extractTokenUsageFromResponseBody(responseBody) {
     // Throw error for null or undefined input
     if (responseBody === null || responseBody === undefined) {
         throw new TokenUsageExtractionError("Token usage extraction failed: responseBody is null or undefined");
+    }
+    if (isResponsesApiBody(responseBody)) {
+        return extractResponsesApiUsage(responseBody);
     }
     // Default values
     let promptCacheMissTokens = 0;
@@ -278,6 +351,13 @@ export function extractTokenUsageFromStreamingResponseBody(responseText) {
     // Throw error for null or undefined response
     if (!responseText) {
         throw new TokenUsageExtractionError("Token usage extraction failed: response text is null or undefined");
+    }
+    // OpenAI's Responses API reports usage once, in the event that ends the
+    // stream. Read before the error check below, which looks for text that a
+    // model may well have written itself.
+    const responsesEnd = findResponsesStreamEnd(responseText);
+    if (responsesEnd) {
+        return extractResponsesApiUsage(responsesEnd);
     }
     // Check for error events in the stream
     if (responseText.includes("event: error") ||
