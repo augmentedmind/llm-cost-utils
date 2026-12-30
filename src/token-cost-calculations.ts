@@ -8,14 +8,30 @@ import { modelPricesData as rawModelPricesData } from "./data/model-prices.js";
 type ModelPricingRawMap = Record<string, ModelPricingRaw>;
 
 /**
+ * One band of LiteLLM's `tiered_pricing`: the rates for a request whose prompt
+ * length falls in `range` (tokens). Search models use the same key for bands of
+ * results; those have no token price.
+ */
+export interface PricingTier {
+  range?: [number, number];
+  input_cost_per_token?: number;
+  output_cost_per_token?: number;
+  cache_read_input_token_cost?: number;
+  cache_creation_input_token_cost?: number;
+}
+
+/**
  * Interface for model pricing information from the JSON file
  */
 export interface ModelPricingRaw {
   max_tokens?: string | number;
   max_input_tokens?: string | number;
   max_output_tokens?: string | number;
-  input_cost_per_token: number;
-  output_cost_per_token: number;
+  // Missing for models priced another way (per image, per second, by
+  // subscription) or only in `tiered_pricing`.
+  input_cost_per_token?: number;
+  output_cost_per_token?: number;
+  tiered_pricing?: PricingTier[];
   input_cost_per_token_batches?: number;
   output_cost_per_token_batches?: number;
   cache_read_input_token_cost?: number;
@@ -68,6 +84,9 @@ export interface ModelPricing {
   output_cost_per_token: number;
   cache_read_input_token_cost?: number;
   cache_creation_input_token_cost?: number;
+
+  // Rates by prompt length, for the whole request (e.g. Qwen)
+  tiered_pricing?: PricingTier[];
 
   // Existing tiered pricing attributes
   input_cost_per_token_above_200k_tokens?: number;
@@ -238,6 +257,55 @@ function applyWholeRequest100kTier(
   };
 }
 
+/** The token-priced bands of a model, shortest prompts first. */
+function tokenPriceTiers(raw: ModelPricingRaw): PricingTier[] {
+  return (raw.tiered_pricing ?? [])
+    .filter(
+      (tier) =>
+        tier.range !== undefined &&
+        Number.isFinite(tier.input_cost_per_token) &&
+        Number.isFinite(tier.output_cost_per_token),
+    )
+    .sort((a, b) => a.range![0] - b.range![0]);
+}
+
+/** Whether input tokens have a price, flat or in bands. */
+function hasTokenPrice(raw: ModelPricingRaw): boolean {
+  return (
+    Number.isFinite(raw.input_cost_per_token) || tokenPriceTiers(raw).length > 0
+  );
+}
+
+/**
+ * Models with `tiered_pricing`: the prompt's length picks one band, and its
+ * rates apply to the whole request. A prompt longer than the last band pays the
+ * last band's rates.
+ */
+function applyTieredPricing(
+  pricing: ModelPricing,
+  promptTokens: number,
+): ModelPricing {
+  const tiers = pricing.tiered_pricing;
+  if (!tiers || tiers.length === 0) {
+    return pricing;
+  }
+  const tier =
+    tiers.find((t) => promptTokens <= t.range![1]) ?? tiers[tiers.length - 1];
+  return {
+    input_cost_per_token: tier.input_cost_per_token!,
+    output_cost_per_token: tier.output_cost_per_token!,
+    // A band with no cache rate of its own: cached tokens cost what input costs
+    cache_read_input_token_cost:
+      tier.cache_read_input_token_cost ??
+      pricing.cache_read_input_token_cost ??
+      tier.input_cost_per_token,
+    cache_creation_input_token_cost:
+      tier.cache_creation_input_token_cost ??
+      pricing.cache_creation_input_token_cost ??
+      tier.input_cost_per_token,
+  };
+}
+
 /**
  * OpenAI's long-context rates: "Above 272,000 input tokens, Long rates apply to
  * all input and output tokens in that request", cached input counted
@@ -322,7 +390,7 @@ function mapToDefaultProvider(model: string): string {
 
 /**
  * Get the model pricing information for a specific model
- * @throws Error if model pricing is not found
+ * @throws Error if model pricing is not found, or the model has no price per token
  */
 export function getModelPricing(model: string): ModelPricing {
   // First, try to map to default provider if needed
@@ -340,15 +408,20 @@ export function getModelPricing(model: string): ModelPricing {
     if (originalNormalized in modelPricesData) {
       rawPricing = modelPricesData[originalNormalized];
     } else {
-      // Try to find a match by comparing the model name without provider prefix
+      // Try to find a match by comparing the model name without provider prefix.
+      // Some providers list a model without a price (github_copilot, chatgpt),
+      // so an entry that has one is preferred.
       for (const knownModel of Object.keys(modelPricesData)) {
         const knownModelWithoutProvider = knownModel
           .split("/")
           .pop()
           ?.toLowerCase();
         if (knownModelWithoutProvider === originalNormalized) {
-          rawPricing = modelPricesData[knownModel];
-          break;
+          rawPricing ??= modelPricesData[knownModel];
+          if (hasTokenPrice(modelPricesData[knownModel])) {
+            rawPricing = modelPricesData[knownModel];
+            break;
+          }
         }
       }
     }
@@ -360,10 +433,23 @@ export function getModelPricing(model: string): ModelPricing {
     );
   }
 
+  // Without this check the costs below would come out as NaN
+  if (!hasTokenPrice(rawPricing)) {
+    throw new Error(
+      `No price per token for "${model}": it is priced another way (per image, per second, by subscription) or its price is not known.`,
+    );
+  }
+
+  const tiers = tokenPriceTiers(rawPricing);
+
   // Return pricing with tier attributes included
   return {
-    input_cost_per_token: rawPricing.input_cost_per_token,
-    output_cost_per_token: rawPricing.output_cost_per_token,
+    input_cost_per_token:
+      rawPricing.input_cost_per_token ?? tiers[0].input_cost_per_token!,
+    // Embedding models list no output price: they have no output tokens
+    output_cost_per_token:
+      rawPricing.output_cost_per_token ?? tiers[0]?.output_cost_per_token ?? 0,
+    ...(tiers.length > 0 ? { tiered_pricing: tiers } : {}),
     cache_read_input_token_cost: rawPricing.cache_read_input_token_cost,
     cache_creation_input_token_cost: rawPricing.cache_creation_input_token_cost,
     input_cost_per_token_above_200k_tokens:
@@ -418,8 +504,11 @@ export function calculateRequestCost(
   // Get model pricing, at the rates for a prompt of this length
   const promptTokens =
     promptCacheMissTokens + promptCacheHitTokens + promptCacheWriteTokens;
-  const pricing = applyWholeRequest272kTier(
-    applyWholeRequest100kTier(getModelPricing(model), promptTokens),
+  const pricing = applyTieredPricing(
+    applyWholeRequest272kTier(
+      applyWholeRequest100kTier(getModelPricing(model), promptTokens),
+      promptTokens,
+    ),
     promptTokens,
   );
 
