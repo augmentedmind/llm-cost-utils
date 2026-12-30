@@ -1,12 +1,25 @@
 /**
+ * One band of LiteLLM's `tiered_pricing`: the rates for a request whose prompt
+ * length falls in `range` (tokens). Search models use the same key for bands of
+ * results; those have no token price.
+ */
+export interface PricingTier {
+    range?: [number, number];
+    input_cost_per_token?: number;
+    output_cost_per_token?: number;
+    cache_read_input_token_cost?: number;
+    cache_creation_input_token_cost?: number;
+}
+/**
  * Interface for model pricing information from the JSON file
  */
 export interface ModelPricingRaw {
     max_tokens?: string | number;
     max_input_tokens?: string | number;
     max_output_tokens?: string | number;
-    input_cost_per_token: number;
-    output_cost_per_token: number;
+    input_cost_per_token?: number;
+    output_cost_per_token?: number;
+    tiered_pricing?: PricingTier[];
     input_cost_per_token_batches?: number;
     output_cost_per_token_batches?: number;
     cache_read_input_token_cost?: number;
@@ -42,6 +55,7 @@ export interface ModelPricing {
     output_cost_per_token: number;
     cache_read_input_token_cost?: number;
     cache_creation_input_token_cost?: number;
+    tiered_pricing?: PricingTier[];
     input_cost_per_token_above_200k_tokens?: number;
     output_cost_per_token_above_200k_tokens?: number;
     input_cost_per_token_above_128k_tokens?: number;
@@ -101,7 +115,7 @@ export interface RequestCostAnalysis {
 }
 /**
  * Get the model pricing information for a specific model
- * @throws Error if model pricing is not found
+ * @throws Error if model pricing is not found, or the model has no price per token
  */
 export declare function getModelPricing(model: string): ModelPricing;
 /**
