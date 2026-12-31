@@ -134,8 +134,13 @@ export function getModelPricing(model) {
     const mappedModel = mapToDefaultProvider(model);
     const normalizedModel = mappedModel.toLowerCase().trim();
     let rawPricing;
-    // Try to find an exact match
-    if (normalizedModel in modelPricesData) {
+    // Try to find an exact match, first with the caller's own capitals: some
+    // names in the table have them (e.g. "anyscale/codellama/CodeLlama-34b...")
+    const exactName = model.trim();
+    if (exactName in modelPricesData) {
+        rawPricing = modelPricesData[exactName];
+    }
+    else if (normalizedModel in modelPricesData) {
         rawPricing = modelPricesData[normalizedModel];
     }
     else {

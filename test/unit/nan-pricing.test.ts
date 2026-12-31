@@ -62,4 +62,16 @@ describe("models without a flat price per token", () => {
     }
     expect(bad).toEqual([]);
   }, 30_000);
+
+  it("finds every model in the table by its own name", () => {
+    const missing = Object.keys(modelPricesData).filter((model) => {
+      try {
+        getModelPricing(model);
+        return false;
+      } catch (e) {
+        return /not found/.test((e as Error).message);
+      }
+    });
+    expect(missing).toEqual([]);
+  }, 30_000);
 });
